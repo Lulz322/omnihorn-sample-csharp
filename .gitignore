@@ -1,0 +1,12 @@
+# Build output (build.bat and CI make these)
+build/
+Release/
+dist/
+*.zip
+
+# Tools
+node_modules/
+__pycache__/
+.vscode/
+.idea/
+.vs/

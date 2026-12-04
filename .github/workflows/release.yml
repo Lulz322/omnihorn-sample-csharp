@@ -1,0 +1,103 @@
+name: Release
+
+# Builds the app on Windows and uploads it to Omnihorn.
+# Push to any branch: build + upload. Pull request: build only.
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**.md', 'LICENSE']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Also make the build live on this existing Omnihorn channel (empty = only the channels that follow the branch)
+        required: false
+        default: ''
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read VERSION
+        id: version
+        run: |
+          V=$(tr -d '[:space:]' < VERSION)
+          if ! [[ "$V" =~ ^[1-9][0-9]*\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error file=VERSION::VERSION must look like 1.2.3, got '$V'"; exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Version **$V** from branch \`${GITHUB_REF_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build (Windows)
+    needs: prepare
+    runs-on: windows-latest
+    env:
+      APP_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build with build.bat
+        shell: pwsh
+        run: |
+          $env:DOTNET_EXE = (Get-Command dotnet).Source
+          & .\build.bat $env:APP_VERSION
+
+      - name: Save build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stopwatch-${{ env.APP_VERSION }}
+          path: Release/${{ env.APP_VERSION }}
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy (Omnihorn)
+    if: github.event_name != 'pull_request'
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    env:
+      OMNIHORN_API_KEY: ${{ secrets.OMNIHORN_API_KEY }}
+    steps:
+      - name: Check the API key
+        id: key
+        run: |
+          if [ -z "$OMNIHORN_API_KEY" ]; then
+            echo "::warning::Secret OMNIHORN_API_KEY is not set, so the build was not uploaded. See README, section 'Release with Omnihorn'."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Get build
+        if: steps.key.outputs.present == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: Stopwatch-${{ needs.prepare.outputs.version }}
+          path: dist
+
+      - name: Upload to Omnihorn
+        if: steps.key.outputs.present == 'true'
+        uses: Ivorn-Technologies/upload-build@v1
+        with:
+          api-key: ${{ secrets.OMNIHORN_API_KEY }}
+          path: ./dist
+          version: ${{ needs.prepare.outputs.version }}
+          release-notes: ${{ github.event.head_commit.message }}
+          channel: ${{ inputs.channel }}
